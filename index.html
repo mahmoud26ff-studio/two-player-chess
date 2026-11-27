@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>Two-Player Chess</title>
+<style>
+  :root { --light:#f0d9b5; --dark:#b58863; --sel:#f6f669; --hint:rgba(20,85,30,.5); --last:rgba(155,199,0,.41); }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body { margin:0; font-family: system-ui, sans-serif; background:#262421; color:#eee; display:flex; flex-direction:column; align-items:center; min-height:100vh; }
+  h1 { font-size:1.2rem; margin:12px 0 4px; }
+  #status { font-size:1.05rem; margin:6px 0 10px; min-height:1.5em; text-align:center; padding:0 8px; }
+  #board { width:min(96vw, 560px); aspect-ratio:1; display:grid; grid-template-columns:repeat(8,1fr); grid-template-rows:repeat(8,1fr); border:3px solid #444; user-select:none; touch-action:manipulation; }
+  .sq { position:relative; display:flex; align-items:center; justify-content:center; font-size:min(10.5vw, 58px); line-height:1; cursor:pointer; }
+  .sq.l { background:var(--light); color:#000; } .sq.d { background:var(--dark); color:#000; }
+  .sq.sel { background:var(--sel); } .sq.last::before { content:''; position:absolute; inset:0; background:var(--last); }
+  .sq.hint::after { content:''; position:absolute; width:30%; height:30%; border-radius:50%; background:var(--hint); }
+  .sq.hint.cap::after { width:90%; height:90%; background:none; border:5px solid var(--hint); }
+  .sq.chk { box-shadow: inset 0 0 0 4px #e22; }
+  .sq .p { position:relative; z-index:1; text-shadow:0 0 2px #fff8; }
+  .sq .p.b { color:#111; } .sq .p.w { color:#fff; text-shadow:0 0 3px #000, 0 0 1px #000; }
+  .co { position:absolute; font-size:10px; font-weight:700; opacity:.7; z-index:2; }
+  .co.f { right:2px; bottom:1px; } .co.r { left:2px; top:1px; }
+  .sq.l .co { color:#b58863; } .sq.d .co { color:#f0d9b5; }
+  #bar { display:flex; gap:8px; margin:12px 0; flex-wrap:wrap; justify-content:center; }
+  button { background:#3a3835; color:#eee; border:1px solid #555; border-radius:8px; padding:10px 14px; font-size:1rem; cursor:pointer; }
+  button:active { background:#555; }
+  #moves { width:min(96vw,560px); font-size:.9rem; opacity:.85; padding:0 6px 20px; line-height:1.5; }
+  #promo { position:fixed; inset:0; background:#000a; display:none; align-items:center; justify-content:center; z-index:10; }
+  #promo div { background:#333; padding:16px; border-radius:12px; display:flex; gap:10px; }
+  #promo button { font-size:2.4rem; padding:6px 12px; }
+</style>
+</head>
+<body>
+<h1>♟ Two-Player Chess</h1>
+<div id="status"></div>
+<div id="board"></div>
+<div id="bar">
+  <button id="undo">Undo</button>
+  <button id="flip">Flip board</button>
+  <button id="new">New game</button>
+</div>
+<div id="moves"></div>
+<div id="promo"><div id="pc"></div></div>
+<script src="chess.js"></script>
+<script>
+const G = { w:{K:'♔',Q:'♕',R:'♖',B:'♗',N:'♘',P:'♙'}, b:{K:'♚',Q:'♛',R:'♜',B:'♝',N:'♞',P:'♟'} };
+let hist, state, sel = -1, flipped = false, last = null, auto = true;
+const $ = id => document.getElementById(id);
+
+function init() { state = Chess.parseFen(Chess.START); hist = []; sel = -1; last = null; render(); }
+
+function san(s, m) {
+  if (m.castle) return m.castle === 'k' ? 'O-O' : 'O-O-O';
+  const t = m.piece.toUpperCase();
+  let out = t === 'P' ? (m.capture ? Chess.name(m.from)[0] : '') : t;
+  if (t !== 'P') {
+    const others = Chess.legalMoves(s).filter(x => x.piece === m.piece && x.to === m.to && x.from !== m.from);
+    if (others.length) {
+      const f = Chess.name(m.from);
+      out += others.some(o => Chess.name(o.from)[0] === f[0]) ? (others.some(o => Chess.name(o.from)[1] === f[1]) ? f : f[1]) : f[0];
+    }
+  }
+  if (m.capture) out += 'x';
+  out += Chess.name(m.to);
+  if (m.promo) out += '=' + m.promo.toUpperCase();
+  const n = Chess.apply(s, m), st = Chess.status(n);
+  if (st === 'checkmate') out += '#'; else if (st === 'check') out += '+';
+  return out;
+}
+
+function render() {
+  const b = $('board'); b.innerHTML = '';
+  const legal = Chess.legalMoves(state);
+  const hints = sel >= 0 ? legal.filter(m => m.from === sel) : [];
+  const st = Chess.status(state);
+  const kingSq = Chess.inCheck(state, state.turn) ? state.board.indexOf(state.turn === 'w' ? 'K' : 'k') : -1;
+  for (let k = 0; k < 64; k++) {
+    const i = flipped ? 63 - k : k;
+    const f = i % 8, r = Math.floor(i / 8);
+    const d = document.createElement('div');
+    d.className = 'sq ' + ((f + r) % 2 ? 'd' : 'l');
+    if (i === sel) d.classList.add('sel');
+    if (last && (i === last.from || i === last.to)) d.classList.add('last');
+    if (i === kingSq) d.classList.add('chk');
+    const h = hints.find(m => m.to === i);
+    if (h) { d.classList.add('hint'); if (h.capture) d.classList.add('cap'); }
+    const p = state.board[i];
+    if (p) { const s = document.createElement('span'); const c = Chess.colorOf(p); s.className = 'p ' + c; s.textContent = G[c][p.toUpperCase()]; d.appendChild(s); }
+    if ((flipped ? r === 0 : r === 7)) { const c = document.createElement('span'); c.className = 'co f'; c.textContent = 'abcdefgh'[f]; d.appendChild(c); }
+    if ((flipped ? f === 7 : f === 0)) { const c = document.createElement('span'); c.className = 'co r'; c.textContent = 8 - r; d.appendChild(c); }
+    d.onclick = () => click(i);
+    b.appendChild(d);
+  }
+  const who = state.turn === 'w' ? 'White' : 'Black';
+  const msg = { playing: who + ' to move', check: who + ' is in check', checkmate: 'Checkmate! ' + (state.turn === 'w' ? 'Black' : 'White') + ' wins',
+    stalemate: 'Stalemate, draw', draw50: 'Draw (50-move rule)', insufficient: 'Draw (not enough pieces)' };
+  $('status').textContent = msg[st];
+  let t = '';
+  hist.forEach((h, n) => { t += (n % 2 === 0 ? (n / 2 + 1) + '. ' : '') + h.san + ' '; });
+  $('moves').textContent = t;
+}
+
+function click(i) {
+  const st = Chess.status(state);
+  if (st === 'checkmate' || st === 'stalemate' || st === 'draw50' || st === 'insufficient') return;
+  const legal = Chess.legalMoves(state);
+  if (sel >= 0) {
+    const ms = legal.filter(m => m.from === sel && m.to === i);
+    if (ms.length) {
+      if (ms[0].promo) { askPromo(ms); return; }
+      play(ms[0]); return;
+    }
+  }
+  const p = state.board[i];
+  sel = (p && Chess.colorOf(p) === state.turn && legal.some(m => m.from === i)) ? i : -1;
+  render();
+}
+
+function askPromo(ms) {
+  const box = $('pc'); box.innerHTML = '';
+  const c = state.turn;
+  for (const k of 'qrbn') {
+    const bt = document.createElement('button');
+    bt.textContent = G[c][k.toUpperCase()];
+    bt.onclick = () => { $('promo').style.display = 'none'; play(ms.find(m => m.promo === k)); };
+    box.appendChild(bt);
+  }
+  $('promo').style.display = 'flex';
+}
+
+function play(m) {
+  hist.push({ state, san: san(state, m), last });
+  state = Chess.apply(state, m);
+  last = { from: m.from, to: m.to }; sel = -1;
+  render();
+}
+
+$('undo').onclick = () => { const h = hist.pop(); if (h) { state = h.state; last = h.last; sel = -1; render(); } };
+$('flip').onclick = () => { flipped = !flipped; render(); };
+$('new').onclick = () => { if (!hist.length || confirm('Start a new game?')) init(); };
+init();
+</script>
+</body>
+</html>
